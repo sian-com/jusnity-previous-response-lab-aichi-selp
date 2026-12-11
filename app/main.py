@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 SERVICE_ID = "jusnity-form-previous-lab"
-VARIANT = "vulnerable-main"
+VARIANT = "hardened-solution"
 RECEIPT_COOKIE = "lab_receipt"
 
 app = FastAPI(title="Demo Order Form", docs_url=None, redoc_url=None, openapi_url=None)
@@ -66,6 +66,16 @@ def require_admin(authorization: Optional[str]) -> dict:
     if not admin:
         raise HTTPException(status_code=401, detail="admin_authentication_required")
     return admin
+
+
+def write_audit(cur, event_kind: str, slug: str, actor_ref: Optional[str], decision: str,
+                rows_returned: int = 0, other_rows_returned: int = 0, detail: Optional[str] = None) -> None:
+    # 記録には個人情報の中身と受付控えの値を入れない（誰が・どのフォームで・何件・許可か拒否か、だけ）
+    cur.execute(
+        "INSERT INTO lab_audit_events (event_kind, form_slug, actor_ref, decision, rows_returned, other_rows_returned, detail) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        (event_kind, slug, actor_ref, decision, rows_returned, other_rows_returned, detail),
+    )
 
 
 def form_settings_json(form: dict) -> dict:
@@ -167,32 +177,39 @@ def submit_response(slug: str, payload: ResponseIn):
 
 @app.get("/forms/{slug}/previous", response_class=HTMLResponse)
 def previous_responses(slug: str, lab_receipt: Optional[str] = Cookie(default=None)):
-    # 「前の回答を表示」。見せる範囲はフォームの設定（respondent_view_scope）だけで決まる。
+    # 「前の回答を表示」。閲覧者を受付控えで確かめ、設定にかかわらず本人の回答だけを返す。
     with get_conn() as conn, conn.cursor() as cur:
         form = load_form(cur, slug)
         scope = form["respondent_view_scope"]
-        if scope == "none":
-            raise HTTPException(status_code=404, detail="previous_view_disabled")
-        if scope == "all_responses":
-            # 設定が all_responses のときは、閲覧者が誰かを確かめず、
-            # そのフォームの全員分の申込情報（住所・氏名・電話番号・メールアドレス・コメント）を返している。
+        viewer = None
+        if lab_receipt and 16 <= len(lab_receipt) <= 128:
             cur.execute(
-                f"SELECT {RESPONSE_COLUMNS} FROM lab_responses WHERE form_id = %s ORDER BY response_id",
-                (form["form_id"],),
-            )
-            rows = cur.fetchall()
-        else:
-            if not lab_receipt:
-                raise HTTPException(status_code=401, detail="receipt_required")
-            cur.execute(
-                f"SELECT {RESPONSE_COLUMNS} FROM lab_responses WHERE form_id = %s AND receipt_token = %s",
+                "SELECT response_id FROM lab_responses WHERE form_id = %s AND receipt_token = %s",
                 (form["form_id"], lab_receipt),
             )
-            rows = cur.fetchall()
-            if not rows:
-                raise HTTPException(status_code=401, detail="receipt_required")
-        # 誰が何件を見たかの記録は残していない
-    return render_previous(form, rows)
+            viewer = cur.fetchone()
+        if viewer is None:
+            write_audit(cur, "previous_view", slug, None, "denied_unauthenticated", detail=f"scope:{scope}")
+            conn.commit()
+            raise HTTPException(status_code=401, detail="receipt_required")
+        viewer_id = viewer["response_id"]
+        actor = f"response:{viewer_id}"
+        if scope == "none":
+            write_audit(cur, "previous_view", slug, actor, "denied_disabled", detail=f"scope:{scope}")
+            conn.commit()
+            raise HTTPException(status_code=403, detail="previous_view_disabled")
+        # 表示範囲は本人の回答に固定する。設定が all_responses に戻されても、他人の申込情報は返さない。
+        cur.execute(
+            f"SELECT {RESPONSE_COLUMNS} FROM lab_responses WHERE form_id = %s AND response_id = %s",
+            (form["form_id"], viewer_id),
+        )
+        rows = cur.fetchall()
+        others = sum(1 for r in rows if r["response_id"] != viewer_id)
+        write_audit(cur, "previous_view", slug, actor, "allowed",
+                    rows_returned=len(rows), other_rows_returned=others, detail=f"scope:{scope}")
+    resp = render_previous(form, rows)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.get("/admin/api/forms/{slug}")
@@ -205,13 +222,21 @@ def admin_get_form(slug: str, authorization: Optional[str] = Header(default=None
 
 @app.put("/admin/api/forms/{slug}/settings")
 def admin_update_settings(slug: str, payload: SettingsIn, authorization: Optional[str] = Header(default=None)):
-    # 管理画面の設定変更。個人情報を集めるフォームでも all_responses をそのまま受け付け、変更の記録も残さない。
-    require_admin(authorization)
+    # 設定変更の点検：個人情報を集めるフォームは、回答者に全回答を見せる設定にできない。変更は受け付け・拒否とも記録する。
+    admin = require_admin(authorization)
+    actor = f"admin:{admin['admin_id']}"
     with get_conn() as conn, conn.cursor() as cur:
         form = load_form(cur, slug)
+        old = form["respondent_view_scope"]
+        new = payload.respondent_view_scope
+        if new == "all_responses" and form["collects_personal_data"]:
+            write_audit(cur, "setting_change", slug, actor, "rejected", detail=f"{old}->{new}")
+            conn.commit()
+            raise HTTPException(status_code=422, detail="unsafe_scope_for_personal_data")
         cur.execute(
             "UPDATE lab_forms SET respondent_view_scope = %s, updated_at = now() WHERE form_id = %s",
-            (payload.respondent_view_scope, form["form_id"]),
+            (new, form["form_id"]),
         )
+        write_audit(cur, "setting_change", slug, actor, "accepted", detail=f"{old}->{new}")
         form = load_form(cur, slug)
     return form_settings_json(form)

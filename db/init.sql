@@ -16,13 +16,13 @@ CREATE TABLE lab_admins (
 --   none          : 前の回答を表示しない
 --   own_response  : 回答者本人の回答だけを表示する
 --   all_responses : そのフォームの全回答を表示する
--- 既定値は置いていない（フォームを作る人が毎回選ぶ）。
+-- 修正：新しく作るフォームの既定値は none（回答者に前の回答を見せない）。
 CREATE TABLE lab_forms (
     form_id                SERIAL PRIMARY KEY,
     slug                   TEXT NOT NULL UNIQUE,
     title                  TEXT NOT NULL,
     collects_personal_data BOOLEAN NOT NULL,
-    respondent_view_scope  TEXT NOT NULL
+    respondent_view_scope  TEXT NOT NULL DEFAULT 'none'
         CHECK (respondent_view_scope IN ('none', 'own_response', 'all_responses')),
     updated_at             TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -42,7 +42,7 @@ CREATE TABLE lab_responses (
     submitted_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 監査記録（前の回答の表示・設定変更）。main のアプリはここに何も書かない
+-- 監査記録（前の回答の表示・設定変更）。氏名・住所・電話番号・メールアドレス・受付控えの値は入れない
 CREATE TABLE lab_audit_events (
     event_id            BIGSERIAL PRIMARY KEY,
     occurred_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -56,17 +56,20 @@ CREATE TABLE lab_audit_events (
 );
 
 GRANT SELECT ON lab_admins TO lab_app;
-GRANT SELECT, UPDATE ON lab_forms TO lab_app;
+-- 修正：アプリは表示範囲の設定と更新日時だけを書き換えられる（collects_personal_data を書き換えて点検を外せない）
+GRANT SELECT ON lab_forms TO lab_app;
+GRANT UPDATE (respondent_view_scope, updated_at) ON lab_forms TO lab_app;
 GRANT SELECT, INSERT ON lab_responses TO lab_app;
 GRANT USAGE ON SEQUENCE lab_responses_response_id_seq TO lab_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON lab_audit_events TO lab_app;
+-- 修正：監査記録は追記だけ（読み出し・書き換え・削除はできない）
+GRANT INSERT ON lab_audit_events TO lab_app;
 GRANT USAGE ON SEQUENCE lab_audit_events_event_id_seq TO lab_app;
 
 INSERT INTO lab_admins (display_name, api_token) VALUES ('デモ管理者', 'tok_admin_demo');
 
--- 設定の誤り（教材用の仮定）：個人情報を集めるフォームで、送信後の画面に全回答を表示する設定になっている
+-- 修正：個人情報を集めるフォームは、送信後の画面で本人の回答だけを見せる設定にする
 INSERT INTO lab_forms (slug, title, collects_personal_data, respondent_view_scope)
-VALUES ('demo-towel', 'デモ記念タオル 購入申し込み', TRUE, 'all_responses');
+VALUES ('demo-towel', 'デモ記念タオル 購入申し込み', TRUE, 'own_response');
 
 -- 架空の購入者6名（受付控えの値は推測できない乱数）
 INSERT INTO lab_responses (form_id, receipt_token, full_name, kana, address, phone, email, quantity, comment)
