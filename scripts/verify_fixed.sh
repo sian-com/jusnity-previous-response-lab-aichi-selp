@@ -269,11 +269,11 @@ for jar in sys.argv[5:7]:
             receipts.append(parts[6])
 if len(receipts) != 2:
     sys.exit(f"FAIL: could not read both receipts from cookie jars (got {len(receipts)})")
-secrets_ = receipts + [f"回答者a-{tag}", f"回答者b-{tag}", f"probe-a-{tag}", f"probe-b-{tag}", "090-0000-009",
+secrets_ = receipts + [f"bogus_receipt_{tag}", f"回答者a-{tag}", f"回答者b-{tag}", f"probe-a-{tag}", f"probe-b-{tag}", "090-0000-009",
                        "東京都サンプル区", "山田 太郎", "tok_admin_demo"]
 leaked = [s for s in secrets_ if s in raw]
 if leaked:
-    sys.exit(f"FAIL: personal data or receipt values leaked into lab_audit_events: {leaked[:3]}")
+    sys.exit(f"FAIL: personal data or receipt values (including the bogus one) leaked into lab_audit_events: {leaked[:3]}")
 print(f"PASS [4]: {len(actual)} audit rows matched 1-to-1 (views allowed/denied, setting changes accepted/rejected) with no personal data or receipt values.")
 PY
 
