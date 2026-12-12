@@ -79,13 +79,18 @@ docker compose up -d --build
 
 `main` と `solution` は Compose のプロジェクト名を分けています（`jusnity-lab-d109-main`／`jusnity-lab-d109-solution`）。**ブランチを切り替える前に、必ず今のブランチ側で `docker compose down -v` を実行して**ポートとボリュームを解放してください。
 
+自分で `app/main.py` や `db/init.sql` を直した場合、コミットしていない変更があると `git checkout solution` は止まります。切り替える前に、自分の修正を `git stash -u` で退避する（あとで `git checkout main && git stash pop` で戻せます）か、`git switch -c my-fix && git add -A && git commit -m "my fix"` のように自分のブランチにコミットしてください。
+
 ```bash
 docker compose down -v
+git stash -u            # 自分の修正がある場合だけ
 git checkout solution
 docker compose up -d --build
 ./scripts/verify_fixed.sh
 docker compose down -v
 ```
+
+自分の修正と答えの違いは、`git diff main solution -- app db`（答えの修正点）と、自分のブランチにコミットした場合は `git diff my-fix solution -- app db`（自分の修正との差）で見比べられます。`verify_fixed.sh` は `solution` の識別子（`hardened-solution`）を確かめるため、自分の修正の採点には使えません。各層の確かめ方は `solution` の README の「答え合わせ」を参考に、`curl` で同じ要求を送って確かめてください。
 
 ## 関連リンク（Jusnity）
 
