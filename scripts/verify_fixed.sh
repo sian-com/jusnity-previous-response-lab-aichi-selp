@@ -10,7 +10,21 @@ SERVICE_ID="jusnity-form-previous-lab"
 ADMIN_AUTH="Authorization: Bearer tok_admin_demo"
 
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+START_SCOPE=""
+cleanup() {
+  local rc=$?
+  # 途中で落ちたときは、demo-towel の設定を開始時の値に戻す（[1] で none、[2] で all_responses に
+  # 変えたまま止まると、流し直したときに [1] が必ず落ちるため）。開始時の値に戻すので、
+  # 初期値そのものが誤っている場合の失敗は流し直しても隠れない。
+  if [[ "$rc" -ne 0 && "$START_SCOPE" =~ ^(none|own_response|all_responses)$ ]]; then
+    docker compose exec -T db psql -U postgres -d demo_forms -q -c \
+      "UPDATE lab_forms SET respondent_view_scope = '${START_SCOPE}' WHERE slug = '${FORM}';" >/dev/null 2>&1 \
+      && echo "NOTE: restored ${FORM} respondent_view_scope to '${START_SCOPE}' after the failure" >&2
+  fi
+  rm -rf "$TMP_DIR"
+  return "$rc"
+}
+trap cleanup EXIT
 RUN_TAG="$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
 
 fail() {
@@ -52,6 +66,7 @@ if [[ "$ready_ok" -ne 1 ]]; then
   fail "${SERVICE_ID} (hardened-solution) did not become ready on ${BASE_URL} (another service on this port?)"
 fi
 
+START_SCOPE="$(psql_db "SELECT respondent_view_scope FROM lab_forms WHERE slug = '${FORM}';")"
 start_max_id="$(psql_db "SELECT coalesce(max(event_id), 0) FROM lab_audit_events;")"
 [[ "$start_max_id" =~ ^[0-9]+$ ]] || fail "could not read lab_audit_events (got '${start_max_id}')"
 

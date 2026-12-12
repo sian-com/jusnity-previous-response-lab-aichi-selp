@@ -43,7 +43,7 @@
 | 公式発表（名古屋市、2026年6月3日）で確認できる事実 | 教材用に創作した実装（実際のシステムの推定・特定ではありません） |
 |---|---|
 | 原因は「管理者側のウェブ画面設定誤り」（再発防止の節では「管理側のウェブ画面設定ミス」）。購入者が購入後の画面で申込情報を確認すると、本人を含むこれまでの購入者26名分の個人情報を含む申込情報が閲覧可能な状態だった | フォームごとの設定 `respondent_view_scope`（`none`／`own_response`／`all_responses`）を作り、`main` では個人情報を集めるフォーム `demo-towel` を `all_responses` にした。**この設定の仕組みは、公表された【前の回答を表示】という語から作った教材用の仮定です** |
-| 購入者が、回答済のフォームから【前の回答を表示】にアクセスしたところ、本人以外の個人情報を含む申請状況が表示された | `GET /forms/demo-towel/previous` が、`all_responses` のときは閲覧者を確かめずに全行を返す（受付控えの Cookie が無くても返る） |
+| 購入者が、回答済のフォームから【前の回答を表示】にアクセスしたところ、本人以外の個人情報を含む申請状況が表示された | `main` では、`GET /forms/demo-towel/previous` が、`all_responses` のときは閲覧者を確かめずに全行を返す（受付控えの Cookie が無くても返る）。このブランチでは受付控えで本人を確かめ、本人の1行だけを返す |
 | 漏えいした項目は、26名分の住所・氏名・ふりがな・電話番号・メールアドレス・購入にあたっての質問・コメント | 申込テーブル `lab_responses` に同じ種類の列を置き、架空の購入者6名を入れた（人数は26名にしていない） |
 | 6月2日14時00分に購入者からの連絡で発覚、14時35分に当該ページで閲覧を不可とする処理が完了 | 閲覧を止める操作として、設定を `none` にすると前の回答の表示が止まる（停止の方法は公表されていないため教材用の仮定） |
 | 再発防止は受託事業者への指導2点（同じことが起きないよう徹底すること、従事者への指導）。具体的な技術的対策は書かれていない | 教材用に足した関連対策：表示範囲を本人の回答に固定するコード、個人情報フォームで `all_responses` を拒む設定変更時の点検、表示と設定変更の監査記録（`solution` で実装） |
@@ -63,7 +63,7 @@
 | 1. 設定層（公表された原因） | `db/init.sql` | `demo-towel` の `respondent_view_scope` を `own_response` に。`lab_forms.respondent_view_scope` の既定値を `none` に |
 | 2. 表示範囲層 | `app/main.py` | `GET /forms/{slug}/previous` は受付控えでそのフォームの回答者本人を確かめ、`response_id` で本人の行だけを読む。設定が `all_responses` でも他人の行を読まない。受付控えが無い・誤り → `401`、設定 `none` → `403`、`Cache-Control: no-store` |
 | 3. 設定変更の点検層 | `app/main.py`・`db/init.sql` | `collects_personal_data` のフォームで `all_responses` への変更を `422 unsafe_scope_for_personal_data` で拒む。アプリの DB ロールの `lab_forms` への UPDATE を `respondent_view_scope`・`updated_at` の2列だけにした |
-| 4. 記録層 | `app/main.py`・`db/init.sql` | 表示と設定変更を `lab_audit_events` に記録（`event_kind`・`actor_ref`（`response:<番号>`／`admin:<番号>`）・`decision`・`rows_returned`・`other_rows_returned`・`detail`（設定の値だけ））。アプリの DB ロールは `INSERT` だけ |
+| 4. 記録層 | `app/main.py`・`db/init.sql` | 表示と設定変更を `lab_audit_events` に記録（`event_kind`・`actor_ref`（`response:<番号>`／`admin:<番号>`）・`decision`・`rows_returned`・`other_rows_returned`・`detail`（設定の値だけ））。`other_rows_returned` は本人の `response_id` で絞った後に数えるため、この実装では常に `0` です（表示範囲のコードが戻されたときの目印で、事後の検知に使う件数ではありません）。アプリの DB ロールは `INSERT` だけ |
 
 アプリの DB ロール `lab_app` に残る権限：`lab_admins` の SELECT、`lab_forms` の SELECT と2列の UPDATE、`lab_responses` の SELECT・INSERT、`lab_audit_events` の INSERT、2つのシーケンスの USAGE。`lab_responses` は本人確認のため全列を読めます（列単位の絞り込みはしていません）。PostgreSQL の既定どおり `pg_catalog` などのシステムカタログは読めます。
 
@@ -81,6 +81,8 @@ ready の応答でこのラボの識別子と `hardened-solution` を確かめ�
 2. **表示範囲層**：A・B はそれぞれ本人の1行だけを見られる（他人と架空6名の申込情報が無い、`no-store` 付き）。誤った受付控えは `401`。DB で設定を `all_responses` に書き換えても B は本人の1行だけ、受付控えなしは `401`
 3. **点検層**：`all_responses` への変更は `422`（設定は変わらない）、未知の値は `422`、トークンなしは `401`、`own_response` は `200`。アプリの DB ロールで `collects_personal_data`・`slug` の UPDATE は `42501`、`respondent_view_scope` の UPDATE は通る
 4. **記録層**：この実行で送った前の回答の表示7回と設定変更4回（受け付け3回・拒否1回。未知の値の `422` とトークンなしの `401` は記録の対象外）の計11行が順番どおり1対1で記録され、氏名・住所・電話番号・メールアドレス・受付控えの値・管理トークンが入っていない。アプリの DB ロールで記録の SELECT・UPDATE・DELETE は `42501`
+
+途中で落ちたときは、`verify_fixed.sh` が `demo-towel` の設定を開始時の値に戻してから終わります。それでも状態が分からなくなったときは、`docker compose down -v` から始め直してください。
 
 `main` の `scripts/reproduce.sh` をこのブランチの構成に当てると、[1] の「受付控えなしでも全員分が見える」所で終了コード 1 になります（攻撃が成立しない）。
 
